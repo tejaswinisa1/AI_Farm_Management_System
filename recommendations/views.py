@@ -11,6 +11,130 @@ from soil.models import SoilData
 from crops.models import Crop
 from datetime import date
 from decimal import Decimal
+import math
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Confidence Score Helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def crop_score_to_confidence(score: int) -> int:
+    """
+    Convert the rule-based crop suitability score (0–10) to a calibrated
+    confidence percentage (0–100).
+
+    Why not just multiply by 10?
+    A raw ×10 mapping is misleading: a score of 5 ("Conditionally Suitable")
+    would show 50%, implying a coin-flip, when in practice it means the crop
+    *can* grow with intervention — a meaningful positive signal.
+
+    We use a sigmoid-inspired piecewise linear calibration that:
+      - Maps score 0  → 0 %   (impossible / wrong season)
+      - Maps score 3  → 30%   (minimum threshold to appear in results)
+      - Maps score 5  → 55%   (conditionally suitable — above the midpoint)
+      - Maps score 8  → 82%   (suitable)
+      - Maps score 10 → 95%   (capped at 95% — no model is 100% certain)
+
+    This gives farmers an honest, intuitive confidence signal.
+    """
+    # Guard: clamp input to valid range
+    score = max(0, min(10, int(score)))
+
+    # Piecewise linear calibration table: (score, confidence_pct)
+    calibration = [
+        (0,  0),
+        (3, 30),
+        (5, 55),
+        (7, 72),
+        (8, 82),
+        (9, 90),
+        (10, 95),
+    ]
+
+    # Find the two surrounding breakpoints and interpolate
+    for i in range(len(calibration) - 1):
+        s0, c0 = calibration[i]
+        s1, c1 = calibration[i + 1]
+        if s0 <= score <= s1:
+            if s1 == s0:
+                return c0
+            t = (score - s0) / (s1 - s0)
+            return round(c0 + t * (c1 - c0))
+
+    return 0  # fallback — should never reach here
+
+
+def fertilizer_confidence(soil_data, crop) -> int:
+    """
+    Calculate a nutrient-match confidence score (0–100) for a fertilizer
+    recommendation.
+
+    Strategy: measure how well the current soil nutrient levels satisfy the
+    crop's N, P, K requirements.  Each nutrient contributes equally (33.3%).
+
+    Per-nutrient score:
+      - ratio = current / required  (clamped to [0, 1.5])
+      - score = 1.0 if ratio >= 1.0  (sufficient or excess)
+      - score = ratio / 1.0          (linear ramp from 0 → 1 as ratio 0 → 1)
+
+    The three per-nutrient scores are averaged, then scaled to 0–100.
+    A pH compatibility bonus/penalty (±5 pp) is applied on top.
+
+    The result is clamped to [10, 95] — we never claim 0% (the recommendation
+    still has value even with severe deficiency) or 100% (no model is perfect).
+
+    Returns an integer percentage.
+    """
+    def nutrient_ratio(current, required) -> float:
+        """Return satisfaction ratio clamped to [0, 1]."""
+        try:
+            req = float(required)
+            if req <= 0:
+                return 1.0  # no requirement → fully satisfied
+            ratio = float(current) / req
+            return min(1.0, max(0.0, ratio))
+        except (TypeError, ZeroDivisionError, ValueError):
+            return 0.5  # safe fallback
+
+    n_ratio = nutrient_ratio(soil_data.nitrogen,   crop.nitrogen_requirement)
+    p_ratio = nutrient_ratio(soil_data.phosphorus, crop.phosphorus_requirement)
+    k_ratio = nutrient_ratio(soil_data.potassium,  crop.potassium_requirement)
+
+    base_score = (n_ratio + p_ratio + k_ratio) / 3.0  # 0.0 – 1.0
+
+    # pH compatibility adjustment (±0.05 on the 0–1 scale)
+    try:
+        avg_ph = (float(crop.optimal_ph_min) + float(crop.optimal_ph_max)) / 2
+        ph_diff = abs(float(soil_data.ph_level) - avg_ph)
+        if ph_diff <= 0.5:
+            ph_adj = 0.05   # within optimal range — small bonus
+        elif ph_diff <= 1.5:
+            ph_adj = 0.0    # acceptable — no adjustment
+        else:
+            ph_adj = -0.05  # outside range — small penalty
+    except (TypeError, ValueError):
+        ph_adj = 0.0
+
+    raw = (base_score + ph_adj) * 100  # scale to 0–100
+    return max(10, min(95, round(raw)))
+
+
+def confidence_label(score: int) -> str:
+    """Return a human-readable label for a confidence percentage."""
+    if score >= 75:
+        return "High"
+    if score >= 50:
+        return "Medium"
+    return "Low"
+
+
+def confidence_color(score: int) -> str:
+    """Return a Bootstrap colour token for a confidence percentage."""
+    if score >= 75:
+        return "success"
+    if score >= 50:
+        return "warning"
+    return "danger"
 
 class SoilHealthReportView(LoginRequiredMixin, TemplateView):
     template_name = 'recommendations/soil_report.html'
@@ -125,7 +249,8 @@ class GenerateRecommendationsView(LoginRequiredMixin, TemplateView):
             CropRecommendation.objects.create(
                 land=land,
                 recommended_crop=rec['crop'],
-                reason=rec['reason']
+                reason=rec['reason'],
+                confidence_score=rec.get('confidence_score', 0),
             )
             
         # Save Top 10 fertilizer recommendations
@@ -140,7 +265,8 @@ class GenerateRecommendationsView(LoginRequiredMixin, TemplateView):
                 nitrogen_recommended=rec['nitrogen_recommended'],
                 phosphorus_recommended=rec['phosphorus_recommended'],
                 potassium_recommended=rec['potassium_recommended'],
-                notes=notes_str
+                notes=notes_str,
+                confidence_score=rec.get('confidence_score', 0),
             )
 
         context = {
@@ -232,7 +358,10 @@ class GenerateRecommendationsView(LoginRequiredMixin, TemplateView):
                     'fertilizer_suggestions': fertilizer_suggestions,
                     'notes': f"Soil Analysis: N={n_current}, P={p_current}, K={k_current} ppm. "
                            f"Crop Requirements: N={n_required}, P={p_required}, K={k_required} kg/acre. "
-                           f"Deficiencies addressed with intelligent buffering based on severity."
+                           f"Deficiencies addressed with intelligent buffering based on severity.",
+                    'confidence_score': fertilizer_confidence(soil_data, crop),
+                    'confidence_label': confidence_label(fertilizer_confidence(soil_data, crop)),
+                    'confidence_color': confidence_color(fertilizer_confidence(soil_data, crop)),
                 })
 
         # Sort by total fertilizer requirement (most needed first)
@@ -337,7 +466,10 @@ class GenerateRecommendationsView(LoginRequiredMixin, TemplateView):
                 'score': score,
                 'suitability': suitability,
                 'reason': "; ".join(reasons) if reasons else "Good match for current conditions.",
-                'estimated_yield': "Yield Estimate: Standard" # Placeholder
+                'estimated_yield': "Yield Estimate: Standard",  # Placeholder
+                'confidence_score': crop_score_to_confidence(score),
+                'confidence_label': confidence_label(crop_score_to_confidence(score)),
+                'confidence_color': confidence_color(crop_score_to_confidence(score)),
             })
 
         # Sort by score

@@ -1,43 +1,157 @@
 {% extends 'base.html' %}
+{% load static %}
 
-{% block title %}Fertilizer Recommendations{% endblock %}
+{% block title %}Saved Fertilizer Recommendations — SmartAgri{% endblock %}
+
+{% block extra_head %}
+<style>
+  .confidence-bar-wrap {
+    background: #e9ecef;
+    border-radius: 50px;
+    height: 7px;
+    overflow: hidden;
+  }
+  .confidence-bar-fill {
+    height: 100%;
+    border-radius: 50px;
+  }
+  .confidence-badge {
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 0.28em 0.65em;
+    border-radius: 50px;
+    white-space: nowrap;
+  }
+  .npk-chip {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 0.4rem 0.6rem;
+    text-align: center;
+    min-width: 64px;
+  }
+  .npk-chip .value { font-weight: 700; font-size: .95rem; }
+  .npk-chip .label { font-size: .65rem; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; }
+  .rec-row {
+    border-radius: 14px;
+    border: 1px solid rgba(0,0,0,0.06);
+    background: #fff;
+    transition: box-shadow 0.2s ease;
+  }
+  .rec-row:hover { box-shadow: 0 6px 20px rgba(0,0,0,0.08) !important; }
+</style>
+{% endblock %}
 
 {% block content %}
-<div class="card">
-    <div class="card-header">
-        <h3>Fertilizer Recommendations</h3>
+<div class="container py-5">
+
+  {# Page header #}
+  <div class="d-flex align-items-center justify-content-between mb-4 flex-wrap gap-2">
+    <div>
+      <h2 class="fw-bold mb-1" style="color:#1e293b;">
+        <i class="fas fa-flask text-primary me-2"></i>Saved Fertilizer Recommendations
+      </h2>
+      <p class="text-muted mb-0" style="font-size:.875rem;">
+        Nutrient dosage plans based on your soil analysis.
+      </p>
     </div>
-    <div class="card-body">
-        {% if object_list %}
-            <table class="table">
-                <thead>
-                    <tr>
-                        <th>Land</th>
-                        <th>Crop</th>
-                        <th>Date</th>
-                        <th>N</th>
-                        <th>P</th>
-                        <th>K</th>
-                        <th>Notes</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for rec in object_list %}
-                        <tr>
-                            <td>{{ rec.land.name }}</td>
-                            <td>{{ rec.crop.name }}</td>
-                            <td>{{ rec.date_recommended }}</td>
-                            <td>{{ rec.nitrogen_recommended }}</td>
-                            <td>{{ rec.phosphorus_recommended }}</td>
-                            <td>{{ rec.potassium_recommended }}</td>
-                            <td>{{ rec.notes }}</td>
-                        </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        {% else %}
-            <p>No recommendations available.</p>
+    <a href="{% url 'recommendations:home' %}" class="btn btn-outline-primary rounded-pill px-4 fw-semibold">
+      <i class="fas fa-plus me-2"></i>New Analysis
+    </a>
+  </div>
+
+  {% if object_list %}
+  <div class="d-flex flex-column gap-3">
+    {% for rec in object_list %}
+    <div class="rec-row shadow-sm p-4">
+      <div class="row align-items-center g-3">
+
+        {# Crop + land + date #}
+        <div class="col-md-3">
+          <h6 class="fw-bold mb-1" style="color:#1e293b;">{{ rec.crop.name }}</h6>
+          <p class="text-muted mb-0" style="font-size:.8rem;">
+            <i class="fas fa-map-marker-alt me-1 text-success"></i>{{ rec.land.name }}
+          </p>
+          <p class="text-muted mb-0" style="font-size:.75rem;">
+            <i class="fas fa-calendar-alt me-1"></i>{{ rec.date_recommended }}
+          </p>
+        </div>
+
+        {# N / P / K chips #}
+        <div class="col-md-4">
+          <div class="d-flex gap-2 flex-wrap">
+            <div class="npk-chip">
+              <div class="value text-primary">{{ rec.nitrogen_recommended }}</div>
+              <div class="label">N kg/ac</div>
+            </div>
+            <div class="npk-chip">
+              <div class="value text-success">{{ rec.phosphorus_recommended }}</div>
+              <div class="label">P kg/ac</div>
+            </div>
+            <div class="npk-chip">
+              <div class="value text-warning">{{ rec.potassium_recommended }}</div>
+              <div class="label">K kg/ac</div>
+            </div>
+          </div>
+        </div>
+
+        {# ── Confidence score ── #}
+        <div class="col-md-3">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <small class="text-muted" style="font-size:.68rem;letter-spacing:.05em;text-transform:uppercase;">
+              <i class="fas fa-chart-bar me-1"></i>Confidence
+            </small>
+            <span class="confidence-badge
+              {% if rec.confidence_score >= 75 %}bg-success bg-opacity-15 text-success border border-success border-opacity-25
+              {% elif rec.confidence_score >= 50 %}bg-warning bg-opacity-15 text-warning border border-warning border-opacity-25
+              {% else %}bg-danger bg-opacity-15 text-danger border border-danger border-opacity-25{% endif %}">
+              {{ rec.confidence_score }}% — {{ rec.confidence_label }}
+            </span>
+          </div>
+          <div class="confidence-bar-wrap">
+            <div class="confidence-bar-fill
+              {% if rec.confidence_score >= 75 %}bg-success
+              {% elif rec.confidence_score >= 50 %}bg-warning
+              {% else %}bg-danger{% endif %}"
+              style="width:{{ rec.confidence_score }}%;"
+              role="progressbar"
+              aria-valuenow="{{ rec.confidence_score }}"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-label="{{ rec.confidence_score }}% nutrient match confidence">
+            </div>
+          </div>
+        </div>
+
+        {# Notes truncated #}
+        {% if rec.notes %}
+        <div class="col-md-2 d-none d-md-block">
+          <small class="text-muted lh-sm" style="font-size:.75rem;">
+            {{ rec.notes|truncatechars:60 }}
+          </small>
+        </div>
         {% endif %}
+
+      </div>
     </div>
+    {% endfor %}
+  </div>
+
+  {% else %}
+  {# Empty state #}
+  <div class="text-center py-5" style="border:2px dashed #dbeafe; border-radius:16px; background:#eff6ff;">
+    <div style="width:64px;height:64px;border-radius:50%;background:#dbeafe;display:flex;align-items:center;justify-content:center;font-size:1.6rem;color:#2563eb;margin:0 auto 1rem;">
+      <i class="fas fa-flask"></i>
+    </div>
+    <h5 class="fw-bold mb-2" style="color:#1e293b;">No fertilizer recommendations yet</h5>
+    <p class="text-muted mb-4" style="max-width:380px;margin:0 auto;">
+      Run an analysis on one of your land parcels to get nutrient dosage recommendations with confidence scores.
+    </p>
+    <a href="{% url 'recommendations:home' %}" class="btn btn-primary rounded-pill px-4 fw-semibold shadow-sm">
+      <i class="fas fa-magic me-2"></i>Generate Recommendations
+    </a>
+  </div>
+  {% endif %}
+
 </div>
 {% endblock %}
